@@ -18,7 +18,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
 
 FROM postgres:${PG_TAG}
 
-LABEL org.opencontainers.image.source="https://github.com/phantomwar/ad-postgres-backup" \
+LABEL org.opencontainers.image.source="https://github.com/ancientdragons/ad-postgres-backup" \
       org.opencontainers.image.description="Drop-in PostgreSQL 16-19 GFS local, S3 offsite, and age-encrypted backup & restore-test image" \
       org.opencontainers.image.licenses="MIT"
 
