@@ -173,6 +173,18 @@ jobs:
           docker rm -f "daemon-e2e-${{ matrix.pg_major }}" "pg-e2e-${{ matrix.pg_major }}" >/dev/null 2>&1 || true
           docker network rm "pgnet-${{ matrix.pg_major }}" >/dev/null 2>&1 || true
 
+      - name: Verify linux/arm64 image binary executes under QEMU
+        run: |
+          docker buildx build \
+            --platform linux/arm64 \
+            --load \
+            --tag "ad-postgres-backup:arm64-${{ matrix.pg_major }}" \
+            --build-arg "PG_TAG=${{ matrix.pg_major }}-alpine" \
+            --build-arg "VERSION=${{ github.sha }}" \
+            .
+          docker run --rm --platform linux/arm64 "ad-postgres-backup:arm64-${{ matrix.pg_major }}" keygen | grep -q '^BACKUP_AGE_RECIPIENTS=age1'
+          docker rmi "ad-postgres-backup:arm64-${{ matrix.pg_major }}" >/dev/null 2>&1 || true
+
       - name: Login to GitHub Container Registry
         if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
