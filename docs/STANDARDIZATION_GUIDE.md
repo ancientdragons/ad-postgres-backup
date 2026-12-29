@@ -2,6 +2,8 @@
 
 This guide documents standard practices for deploying `ad-postgres-backup` and upgrading PostgreSQL 16/17/18 stacks safely to **PostgreSQL 19 (`postgres:19-alpine`)**.
 
+> **Registry note:** CI publishes multi-arch images to `ghcr.io/ancientdragons/ad-postgres-backup`; production consumes the public mirror `ghcr.io/phantomwar/ad-postgres-backup` (tags `16/17/18/19-alpine`, `latest`, `alpine`).
+
 ---
 
 ## 1. Critical PostgreSQL 18+ `PGDATA` Change
@@ -66,6 +68,15 @@ services:
 
 ---
 
+## 2.1 Checksums, Cleanup & Hardened `restore-test`
+
+* **Per-tier checksums:** every GFS tier (`last/`, `daily/`, `weekly/`, `monthly/`) receives its own `.sha256` sidecar naming the file in that tier, so `sha256sum -c` works directly inside each directory. Legacy sidecars containing `.tmp-*` names are normalized automatically on the next cycle, preserving `mtime` and repairing `*-latest*` pointers.
+* **Stale temp cleanup:** each backup cycle removes hidden `.tmp-*` leftovers (files or directories, e.g. an interrupted `pg_dump -Fd`) older than 1 hour before writing the new backup.
+* **Hardened restore-test:** run `restore-test` with `read_only: true`, `cap_drop: [ALL]`, minimal `cap_add: [SETUID, SETGID, CHOWN, FOWNER]`, `no-new-privileges:true` and `tmpfs` for `/tmp`, `/var/lib/postgresql` and `/var/run/postgresql`. The binary applies `chmod` before `chown` and removes its decrypted workspace via `su-exec postgres rm -rf`.
+* **Fail-closed sanity query:** avoid `ELSE 1/0` in `RESTORE_TEST_QUERY`; PostgreSQL constant-folds `1/0` at plan time even when the `THEN` branch is true. Use a non-constant denominator such as `ELSE 1 / (SELECT count(*) FROM pg_class WHERE relname = '__restore_test_never__')`.
+
+---
+
 ## 3. Zero-Data-Loss Major Version Upgrade Runbook (16/17/18 -> 19)
 
 1. **Quiesce application writers** so no rows arrive between dump and cutover:
@@ -88,5 +99,8 @@ services:
    ```sh
    docker compose up -d
    docker compose exec db-backup ad-postgres-backup backup
+   # Load BACKUP_AGE_IDENTITY from your vault into the session (never write it to .env on the server):
+   # export BACKUP_AGE_IDENTITY='AGE-SECRET-KEY-1...'
+   docker compose --profile restore-test run --rm restore-test
    ```
 6. Retain the old volume for at least 7 days before running `docker volume rm <old_pg_volume>`.
