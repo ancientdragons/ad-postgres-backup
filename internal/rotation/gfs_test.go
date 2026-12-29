@@ -119,8 +119,12 @@ func TestNormalizeChecksumSidecarsFixesLegacyTempNames(t *testing.T) {
 	}
 	// Legacy bug: both sidecars were hardlinked with the temp filename inside.
 	legacy := []byte("6c16f257c2446759865e9f867acbe1e060a104746fb1f60f6dacd5c2e6f18fca  .tmp-appdb-20261229-030000.dump.age\n")
+	oldTime := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
 	for _, data := range []string{lastData, dailyData} {
 		if err := os.WriteFile(data+".sha256", legacy, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(data+".sha256", oldTime, oldTime); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -141,6 +145,64 @@ func TestNormalizeChecksumSidecarsFixesLegacyTempNames(t *testing.T) {
 		if string(raw) != want {
 			t.Fatalf("sidecar %s = %q, want %q", data+".sha256", string(raw), want)
 		}
+		info, err := os.Stat(data + ".sha256")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := info.ModTime().Sub(oldTime); diff < -time.Second || diff > time.Second {
+			t.Fatalf("sidecar %s mtime = %v, want ~%v", data+".sha256", info.ModTime(), oldTime)
+		}
+	}
+}
+
+func TestNormalizeChecksumSidecarsRepairsHardlinkLatestPointer(t *testing.T) {
+	backupDir := t.TempDir()
+	lastDir := filepath.Join(backupDir, "last")
+	if err := os.MkdirAll(lastDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dataPath := filepath.Join(lastDir, "appdb-20261229-030000.dump.age")
+	sumPath := dataPath + ".sha256"
+	latestData := filepath.Join(lastDir, "appdb-latest.dump.age")
+	latestSum := latestData + ".sha256"
+	if err := os.WriteFile(dataPath, []byte("payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sumPath, []byte("6c16f257c2446759865e9f867acbe1e060a104746fb1f60f6dacd5c2e6f18fca  .tmp-appdb-20261229-030000.dump.age\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(dataPath, latestData); err != nil {
+		t.Skipf("hardlinks unavailable: %v", err)
+	}
+	if err := os.Link(sumPath, latestSum); err != nil {
+		t.Fatal(err)
+	}
+
+	repaired, err := NormalizeChecksumSidecars(backupDir)
+	if err != nil {
+		t.Fatalf("NormalizeChecksumSidecars failed: %v", err)
+	}
+	if repaired != 2 {
+		t.Fatalf("repaired = %d, want 2 (regular + latest pointer)", repaired)
+	}
+	info, err := os.Stat(sumPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	latestInfo, err := os.Stat(latestSum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(info, latestInfo) {
+		t.Fatalf("latest sidecar was not relinked to normalized sidecar")
+	}
+	raw, err := os.ReadFile(latestSum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "6c16f257c2446759865e9f867acbe1e060a104746fb1f60f6dacd5c2e6f18fca  appdb-20261229-030000.dump.age\n"
+	if string(raw) != want {
+		t.Fatalf("latest sidecar = %q, want %q", string(raw), want)
 	}
 }
 
@@ -155,14 +217,21 @@ func TestCleanupStaleTempFilesRemovesOnlyOldHiddenTemps(t *testing.T) {
 	oldDump := filepath.Join(lastDir, ".tmp-appdb-20261127-030000.dump")
 	freshDump := filepath.Join(lastDir, ".tmp-appdb-active.dump")
 	oldAgeTmp := filepath.Join(lastDir, ".tmp-appdb-old.dump.age.tmp")
+	oldDir := filepath.Join(lastDir, ".tmp-appdb-20261127-dir")
 	realBackup := filepath.Join(lastDir, "appdb-20261229-030000.dump.age")
 	for _, p := range []string{oldDump, freshDump, oldAgeTmp, realBackup} {
 		if err := os.WriteFile(p, []byte("payload"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
+	if err := os.MkdirAll(oldDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "toc.dat"), []byte("payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	oldTime := now.Add(-2 * time.Hour)
-	for _, p := range []string{oldDump, oldAgeTmp} {
+	for _, p := range []string{oldDump, oldAgeTmp, oldDir} {
 		if err := os.Chtimes(p, oldTime, oldTime); err != nil {
 			t.Fatal(err)
 		}
@@ -172,10 +241,10 @@ func TestCleanupStaleTempFilesRemovesOnlyOldHiddenTemps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CleanupStaleTempFiles failed: %v", err)
 	}
-	if removed != 2 {
-		t.Fatalf("removed = %d, want 2", removed)
+	if removed != 3 {
+		t.Fatalf("removed = %d, want 3", removed)
 	}
-	for _, p := range []string{oldDump, oldAgeTmp} {
+	for _, p := range []string{oldDump, oldAgeTmp, oldDir} {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Fatalf("expected stale temp %s to be removed, stat err=%v", p, err)
 		}

@@ -6,10 +6,10 @@ A single-binary Go + Alpine replacement for `prodrigestivill/postgres-backup-loc
 
 Published automatically for `linux/amd64` and `linux/arm64`:
 
-* `ghcr.io/phantomwar/ad-postgres-backup:19-alpine` (also tagged `:latest`, `:alpine`)
-* `ghcr.io/phantomwar/ad-postgres-backup:18-alpine`
-* `ghcr.io/phantomwar/ad-postgres-backup:17-alpine`
-* `ghcr.io/phantomwar/ad-postgres-backup:16-alpine`
+* `ghcr.io/ancientdragons/ad-postgres-backup:19-alpine` (also tagged `:latest`, `:alpine`)
+* `ghcr.io/ancientdragons/ad-postgres-backup:18-alpine`
+* `ghcr.io/ancientdragons/ad-postgres-backup:17-alpine`
+* `ghcr.io/ancientdragons/ad-postgres-backup:16-alpine`
 
 Match the tag to your PostgreSQL major version (`postgres:19-alpine` -> `ad-postgres-backup:19-alpine`).
 
@@ -52,7 +52,7 @@ services:
       retries: 5
 
   db-backup:
-    image: ghcr.io/phantomwar/ad-postgres-backup:19-alpine
+    image: ghcr.io/ancientdragons/ad-postgres-backup:19-alpine
     restart: unless-stopped
     depends_on:
       postgres:
@@ -86,7 +86,7 @@ docker exec db-backup /backup.sh
 1. Generate an `age` keypair once on a trusted machine:
 
 ```sh
-docker run --rm ghcr.io/phantomwar/ad-postgres-backup:19-alpine keygen
+docker run --rm ghcr.io/ancientdragons/ad-postgres-backup:19-alpine keygen
 ```
 
 Keep `BACKUP_AGE_IDENTITY=AGE-SECRET-KEY-1...` **off the server** inside your password manager / secrets vault. Only place the public recipient `BACKUP_AGE_RECIPIENTS=age1...` on the server! Even if the server disk or S3 bucket is read, historical backups cannot be decrypted from the public key.
@@ -95,7 +95,7 @@ Keep `BACKUP_AGE_IDENTITY=AGE-SECRET-KEY-1...` **off the server** inside your pa
 
 ```yaml
   db-backup:
-    image: ghcr.io/phantomwar/ad-postgres-backup:19-alpine
+    image: ghcr.io/ancientdragons/ad-postgres-backup:19-alpine
     restart: unless-stopped
     depends_on:
       postgres:
@@ -127,11 +127,13 @@ Keep `BACKUP_AGE_IDENTITY=AGE-SECRET-KEY-1...` **off the server** inside your pa
 docker compose run --rm -e BACKUP_AGE_IDENTITY="AGE-SECRET-KEY-1..." db-backup restore-test
 ```
 
+> **Hardened restore-test:** the container runs as root only to `su-exec` the ephemeral PostgreSQL daemon as `postgres`. When using `--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges:true` and `tmpfs` for `/tmp`, `/var/lib/postgresql` and `/var/run/postgresql`, keep the minimal capabilities `SETUID`, `SETGID`, `CHOWN` and `FOWNER` (without them `chown`/`su-exec` fail). The command cleans its temporary decrypted workspace before exiting.
+
 4. Decrypt a backup manually:
 
 ```sh
 docker run --rm -v "$PWD:/work" -e BACKUP_AGE_IDENTITY="AGE-SECRET-KEY-1..." \
-  ghcr.io/phantomwar/ad-postgres-backup:19-alpine decrypt /work/appdb.dump.age /work/appdb.dump
+  ghcr.io/ancientdragons/ad-postgres-backup:19-alpine decrypt /work/appdb.dump.age /work/appdb.dump
 ```
 
 ---

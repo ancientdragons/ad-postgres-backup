@@ -35,9 +35,7 @@ func RunRestoreTest(ctx context.Context, logger *slog.Logger, cfg *config.Config
 	if err != nil {
 		return "", err
 	}
-	defer func() {
-		_ = os.RemoveAll(tmpWork)
-	}()
+	defer cleanupRestoreTestWork(runner, tmpWork)
 
 	plainPath := backupFile
 	if strings.HasSuffix(backupFile, ".age") {
@@ -137,6 +135,19 @@ func RunRestoreTest(ctx context.Context, logger *slog.Logger, cfg *config.Config
 func isDir(p string) bool {
 	info, err := os.Stat(p)
 	return err == nil && info.IsDir()
+}
+
+// cleanupRestoreTestWork removes the temporary restore workspace. When the
+// workspace was chowned to postgres, root without CAP_DAC_OVERRIDE cannot
+// traverse pgdata (0700) or unlink files inside a postgres-owned directory, so
+// delegate removal to the postgres user before falling back to RemoveAll.
+func cleanupRestoreTestWork(runner CommandRunner, tmpWork string) {
+	if os.Geteuid() == 0 {
+		if err := runner.Run(context.Background(), "su-exec", []string{"postgres", "rm", "-rf", tmpWork}, nil, nil, nil); err == nil {
+			return
+		}
+	}
+	_ = os.RemoveAll(tmpWork)
 }
 
 func prepareRestoreTestDirs(tmpWork string) (pgData, logFile string, useSuExec bool, err error) {

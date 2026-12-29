@@ -219,21 +219,41 @@ func FindLatestDatabaseBackup(backupDir, storagePrefix string) (string, error) {
 func writeChecksumSidecar(dataPath, hash string) error {
 	sumPath := dataPath + ".sha256"
 	line := fmt.Sprintf("%s  %s\n", hash, filepath.Base(dataPath))
-	tmpPath := filepath.Join(filepath.Dir(sumPath), ".tmp-"+filepath.Base(sumPath))
-	if err := os.WriteFile(tmpPath, []byte(line), 0o600); err != nil {
+	dir := filepath.Dir(sumPath)
+	tmpFile, err := os.CreateTemp(dir, ".tmp-"+filepath.Base(sumPath)+"-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmpFile.WriteString(line); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpPath, sumPath); err != nil {
-		_ = os.Remove(tmpPath)
 		return err
 	}
+	cleanup = false
 	return nil
 }
 
 // NormalizeChecksumSidecars rewrites .sha256 sidecars whose embedded filename
 // does not match the backup file beside them (legacy .tmp-* names produced by
-// releases before the atomic rename fix). It returns the number of sidecars
-// repaired. Existing hashes are preserved; "*-latest*" pointers are skipped.
+// releases before the atomic rename fix), repairs stale *-latest* sidecar
+// pointers, and preserves the original sidecar mtime so GFS pruning windows do
+// not drift. It returns the number of files repaired.
 func NormalizeChecksumSidecars(backupDir string) (int, error) {
 	repaired := 0
 	for _, tier := range Tiers {
@@ -271,40 +291,92 @@ func NormalizeChecksumSidecars(backupDir string) (int, error) {
 			if err := writeChecksumSidecar(dataPath, strings.ToLower(fields[0])); err != nil {
 				return repaired, fmt.Errorf("rewrite sha256 sidecar %s: %w", sumPath, err)
 			}
-			repaired++
 			if oldInfo != nil {
-				relinkLatestSidecars(dir, oldInfo, sumPath)
+				_ = os.Chtimes(sumPath, oldInfo.ModTime(), oldInfo.ModTime())
 			}
+			repaired++
 		}
+		latestRepaired, err := normalizeLatestSidecars(dir, entries)
+		if err != nil {
+			return repaired, err
+		}
+		repaired += latestRepaired
 	}
 	return repaired, nil
 }
 
-// relinkLatestSidecars preserves hardlink-based *-latest* sidecar pointers
-// after a sidecar inode is atomically replaced.
-func relinkLatestSidecars(dir string, oldInfo os.FileInfo, newSumPath string) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
+// normalizeLatestSidecars repairs *-latest*.sha256 pointers that still point to
+// an old inode or a legacy sidecar after a regular sidecar was normalized.
+func normalizeLatestSidecars(dir string, entries []os.DirEntry) (int, error) {
+	repaired := 0
 	for _, entry := range entries {
 		name := entry.Name()
-		if !strings.HasSuffix(name, ".sha256") || !strings.Contains(name, "-latest") {
+		if entry.IsDir() || !strings.HasSuffix(name, ".sha256") || !strings.Contains(name, "-latest") {
 			continue
 		}
-		latestPath := filepath.Join(dir, name)
-		latestInfo, err := os.Lstat(latestPath)
-		if err != nil || latestInfo.Mode()&os.ModeSymlink != 0 {
+		sumPath := filepath.Join(dir, name)
+		dataLatestPath := strings.TrimSuffix(sumPath, ".sha256")
+		dataInfo, err := os.Lstat(dataLatestPath)
+		if err != nil {
 			continue
 		}
-		if os.SameFile(oldInfo, latestInfo) {
-			_ = replaceHardlink(newSumPath, latestPath)
+		if dataInfo.Mode()&os.ModeSymlink != 0 {
+			targetData, err := os.Readlink(dataLatestPath)
+			if err != nil {
+				continue
+			}
+			wantTarget := targetData + ".sha256"
+			if cur, err := os.Readlink(sumPath); err == nil && cur == wantTarget {
+				continue
+			}
+			_ = os.Remove(sumPath)
+			if err := os.Symlink(wantTarget, sumPath); err != nil {
+				return repaired, fmt.Errorf("repair latest sidecar symlink %s: %w", sumPath, err)
+			}
+			repaired++
+			continue
 		}
+		if !dataInfo.Mode().IsRegular() {
+			continue
+		}
+		var targetSum string
+		for _, candidate := range entries {
+			cname := candidate.Name()
+			if candidate.IsDir() || cname == name || strings.Contains(cname, "-latest") ||
+				strings.HasPrefix(cname, ".tmp-") || strings.HasSuffix(cname, ".sha256") {
+				continue
+			}
+			cpath := filepath.Join(dir, cname)
+			cinfo, err := os.Stat(cpath)
+			if err != nil || !cinfo.Mode().IsRegular() {
+				continue
+			}
+			if os.SameFile(dataInfo, cinfo) {
+				targetSum = cpath + ".sha256"
+				break
+			}
+		}
+		if targetSum == "" {
+			continue
+		}
+		targetInfo, err := os.Stat(targetSum)
+		if err != nil {
+			continue
+		}
+		if curInfo, err := os.Lstat(sumPath); err == nil && curInfo.Mode()&os.ModeSymlink == 0 && os.SameFile(curInfo, targetInfo) {
+			continue
+		}
+		if err := replaceHardlink(targetSum, sumPath); err != nil {
+			return repaired, fmt.Errorf("relink latest sidecar %s: %w", sumPath, err)
+		}
+		repaired++
 	}
+	return repaired, nil
 }
 
-// CleanupStaleTempFiles removes hidden .tmp-* leftovers from GFS tiers that are
-// older than maxAge. Active backups are never touched because they are recent.
+// CleanupStaleTempFiles removes hidden .tmp-* leftovers (files or directories,
+// e.g. interrupted pg_dump -Fd) from GFS tiers older than maxAge. Active
+// backups are never touched because they are recent.
 func CleanupStaleTempFiles(backupDir string, maxAge time.Duration, now time.Time) (int, error) {
 	if maxAge < 0 {
 		maxAge = 0
@@ -321,9 +393,6 @@ func CleanupStaleTempFiles(backupDir string, maxAge time.Duration, now time.Time
 			return removed, fmt.Errorf("read dir %s: %w", dir, err)
 		}
 		for _, entry := range entries {
-			if entry.IsDir() {
-				continue
-			}
 			name := entry.Name()
 			if !strings.HasPrefix(name, ".tmp-") {
 				continue
@@ -332,10 +401,18 @@ func CleanupStaleTempFiles(backupDir string, maxAge time.Duration, now time.Time
 			if err != nil {
 				continue
 			}
-			if info.ModTime().Before(cutoff) {
-				if err := os.Remove(filepath.Join(dir, name)); err == nil {
-					removed++
-				}
+			if !info.ModTime().Before(cutoff) {
+				continue
+			}
+			path := filepath.Join(dir, name)
+			var rmErr error
+			if entry.IsDir() {
+				rmErr = os.RemoveAll(path)
+			} else {
+				rmErr = os.Remove(path)
+			}
+			if rmErr == nil {
+				removed++
 			}
 		}
 	}
