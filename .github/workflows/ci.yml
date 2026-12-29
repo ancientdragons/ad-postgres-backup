@@ -135,9 +135,11 @@ jobs:
           test -L "${BDIR}/last/storage-latest.tar.gz.age"
 
           # Sidecars must verify directly inside every GFS tier and no hidden
-          # .tmp-* artifacts may remain after a successful cycle.
+          # .tmp-* artifacts may remain after a successful cycle. Run sha256sum
+          # inside the image because backup files are root-owned 0600.
           for tier in last daily weekly monthly; do
-            (cd "${BDIR}/${tier}" && sha256sum -c appdb-latest.dump.age.sha256)
+            docker run --rm -v "${BDIR}:/backups:ro" --entrypoint sh "${IMG}" \
+              -c "cd /backups/${tier} && sha256sum -c appdb-latest.dump.age.sha256"
           done
           if find "${BDIR}" -maxdepth 2 -name '.tmp-*' -print -quit | grep -q .; then
             echo "stale .tmp-* files left behind in ${BDIR}" >&2
