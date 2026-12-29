@@ -174,11 +174,9 @@ func prepareRestoreTestDirs(tmpWork string) (pgData, logFile string, useSuExec b
 	if err != nil {
 		return "", "", false, fmt.Errorf("parse postgres gid %q: %w", u.Gid, err)
 	}
-	for _, path := range []string{tmpWork, pgData, logFile} {
-		if err := os.Chown(path, uid, gid); err != nil {
-			return "", "", false, fmt.Errorf("chown %s to postgres (%d:%d): %w", path, uid, gid, err)
-		}
-	}
+	// Apply modes before changing ownership: root without CAP_DAC_OVERRIDE
+	// loses access to a 0700 directory as soon as it is chowned to postgres,
+	// which would make chowning its children fail with EACCES.
 	if err := os.Chmod(tmpWork, 0o755); err != nil {
 		return "", "", false, fmt.Errorf("chmod %s: %w", tmpWork, err)
 	}
@@ -187,6 +185,11 @@ func prepareRestoreTestDirs(tmpWork string) (pgData, logFile string, useSuExec b
 	}
 	if err := os.Chmod(logFile, 0o600); err != nil {
 		return "", "", false, fmt.Errorf("chmod %s: %w", logFile, err)
+	}
+	for _, path := range []string{tmpWork, pgData, logFile} {
+		if err := os.Chown(path, uid, gid); err != nil {
+			return "", "", false, fmt.Errorf("chown %s to postgres (%d:%d): %w", path, uid, gid, err)
+		}
 	}
 	return pgData, logFile, true, nil
 }
