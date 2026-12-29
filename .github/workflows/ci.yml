@@ -146,6 +146,7 @@ jobs:
             exit 1
           fi
 
+          set +e
           RESTORE_OUT="$(docker run --rm \
             --read-only \
             --cap-drop ALL \
@@ -157,8 +158,14 @@ jobs:
             -v "${BDIR}:/backups:ro" \
             -e BACKUP_AGE_IDENTITY="${AGE_SEC}" \
             -e RESTORE_TEST_QUERY="SELECT count(*) FROM items;" \
-            "${IMG}" restore-test)"
-          echo "${RESTORE_OUT}"
+            "${IMG}" restore-test 2>&1)"
+          RESTORE_RC=$?
+          set -e
+          printf '%s\n' "${RESTORE_OUT}"
+          if [ "${RESTORE_RC}" -ne 0 ]; then
+            echo "restore-test failed (rc=${RESTORE_RC})" >&2
+            exit "${RESTORE_RC}"
+          fi
           printf '%s\n' "${RESTORE_OUT}" | grep -q "query_result=2"
 
           DAEMON_NAME="daemon-e2e-${PG_MAJ}"
