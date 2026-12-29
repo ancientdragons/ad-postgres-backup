@@ -52,26 +52,9 @@ func RunRestoreTest(ctx context.Context, logger *slog.Logger, cfg *config.Config
 		}
 	}
 
-	pgData := filepath.Join(tmpWork, "pgdata")
-	if err := os.MkdirAll(pgData, 0o700); err != nil {
+	pgData, logFile, useSuExec, err := prepareRestoreTestDirs(tmpWork)
+	if err != nil {
 		return "", err
-	}
-	logFile := filepath.Join(tmpWork, "postgres.log")
-	if err := os.WriteFile(logFile, nil, 0o600); err != nil {
-		return "", err
-	}
-
-	useSuExec := false
-	if os.Geteuid() == 0 {
-		if u, err := user.Lookup("postgres"); err == nil {
-			uid, _ := strconv.Atoi(u.Uid)
-			gid, _ := strconv.Atoi(u.Gid)
-			_ = os.Chown(tmpWork, uid, gid)
-			_ = os.Chown(pgData, uid, gid)
-			_ = os.Chown(logFile, uid, gid)
-			_ = os.Chmod(tmpWork, 0o755)
-			useSuExec = true
-		}
 	}
 
 	// Only server daemons (initdb, pg_ctl) forbid running as root; client utilities
@@ -154,4 +137,45 @@ func RunRestoreTest(ctx context.Context, logger *slog.Logger, cfg *config.Config
 func isDir(p string) bool {
 	info, err := os.Stat(p)
 	return err == nil && info.IsDir()
+}
+
+func prepareRestoreTestDirs(tmpWork string) (pgData, logFile string, useSuExec bool, err error) {
+	pgData = filepath.Join(tmpWork, "pgdata")
+	if err := os.MkdirAll(pgData, 0o700); err != nil {
+		return "", "", false, err
+	}
+	logFile = filepath.Join(tmpWork, "postgres.log")
+	if err := os.WriteFile(logFile, nil, 0o600); err != nil {
+		return "", "", false, err
+	}
+	if os.Geteuid() != 0 {
+		return pgData, logFile, false, nil
+	}
+	u, err := user.Lookup("postgres")
+	if err != nil {
+		return "", "", false, fmt.Errorf("lookup postgres user: %w", err)
+	}
+	uid, err := strconv.Atoi(u.Uid)
+	if err != nil {
+		return "", "", false, fmt.Errorf("parse postgres uid %q: %w", u.Uid, err)
+	}
+	gid, err := strconv.Atoi(u.Gid)
+	if err != nil {
+		return "", "", false, fmt.Errorf("parse postgres gid %q: %w", u.Gid, err)
+	}
+	for _, path := range []string{tmpWork, pgData, logFile} {
+		if err := os.Chown(path, uid, gid); err != nil {
+			return "", "", false, fmt.Errorf("chown %s to postgres (%d:%d): %w", path, uid, gid, err)
+		}
+	}
+	if err := os.Chmod(tmpWork, 0o755); err != nil {
+		return "", "", false, fmt.Errorf("chmod %s: %w", tmpWork, err)
+	}
+	if err := os.Chmod(pgData, 0o700); err != nil {
+		return "", "", false, fmt.Errorf("chmod %s: %w", pgData, err)
+	}
+	if err := os.Chmod(logFile, 0o600); err != nil {
+		return "", "", false, fmt.Errorf("chmod %s: %w", logFile, err)
+	}
+	return pgData, logFile, true, nil
 }

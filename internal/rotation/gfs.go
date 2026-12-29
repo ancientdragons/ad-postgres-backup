@@ -36,16 +36,28 @@ func RotateGFS(backupDir, name, ext, tmpDataPath, tmpSumPath, latestType string,
 	weeklyName := fmt.Sprintf("%s-%04d%02d%s", name, isoYear, isoWeek, ext)
 	monthlyName := fmt.Sprintf("%s-%s%s", name, now.Format("200601"), ext)
 
+	hasSum := tmpSumPath != ""
+	var checksumHash string
+	if hasSum {
+		raw, err := os.ReadFile(tmpSumPath)
+		if err != nil {
+			return "", fmt.Errorf("read sha256 sidecar: %w", err)
+		}
+		fields := strings.Fields(string(raw))
+		if len(fields) == 0 {
+			return "", fmt.Errorf("empty sha256 sidecar %q", tmpSumPath)
+		}
+		checksumHash = strings.ToLower(fields[0])
+	}
+
 	lastPath := filepath.Join(backupDir, "last", lastName)
 	if err := os.Rename(tmpDataPath, lastPath); err != nil {
 		return "", fmt.Errorf("promote backup to last/: %w", err)
 	}
-
-	hasSum := tmpSumPath != ""
-	lastSumPath := lastPath + ".sha256"
 	if hasSum {
-		if err := os.Rename(tmpSumPath, lastSumPath); err != nil {
-			return "", fmt.Errorf("promote sha256 to last/: %w", err)
+		_ = os.Remove(tmpSumPath)
+		if err := writeChecksumSidecar(lastPath, checksumHash); err != nil {
+			return "", fmt.Errorf("write sha256 for last/: %w", err)
 		}
 	}
 
@@ -64,8 +76,8 @@ func RotateGFS(backupDir, name, ext, tmpDataPath, tmpSumPath, latestType string,
 			return "", fmt.Errorf("hardlink %s/%s: %w", t.tier, t.filename, err)
 		}
 		if hasSum {
-			if err := replaceHardlink(lastSumPath, dstPath+".sha256"); err != nil {
-				return "", fmt.Errorf("hardlink %s/%s.sha256: %w", t.tier, t.filename, err)
+			if err := writeChecksumSidecar(dstPath, checksumHash); err != nil {
+				return "", fmt.Errorf("write sha256 for %s/%s: %w", t.tier, t.filename, err)
 			}
 		}
 	}
@@ -202,6 +214,132 @@ func FindLatestDatabaseBackup(backupDir, storagePrefix string) (string, error) {
 		return candidates[i].modTime.After(candidates[j].modTime)
 	})
 	return candidates[0].path, nil
+}
+
+func writeChecksumSidecar(dataPath, hash string) error {
+	sumPath := dataPath + ".sha256"
+	line := fmt.Sprintf("%s  %s\n", hash, filepath.Base(dataPath))
+	tmpPath := filepath.Join(filepath.Dir(sumPath), ".tmp-"+filepath.Base(sumPath))
+	if err := os.WriteFile(tmpPath, []byte(line), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, sumPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+// NormalizeChecksumSidecars rewrites .sha256 sidecars whose embedded filename
+// does not match the backup file beside them (legacy .tmp-* names produced by
+// releases before the atomic rename fix). It returns the number of sidecars
+// repaired. Existing hashes are preserved; "*-latest*" pointers are skipped.
+func NormalizeChecksumSidecars(backupDir string) (int, error) {
+	repaired := 0
+	for _, tier := range Tiers {
+		dir := filepath.Join(backupDir, tier)
+		entries, err := os.ReadDir(dir)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return repaired, fmt.Errorf("read dir %s: %w", dir, err)
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() || !strings.HasSuffix(name, ".sha256") || strings.Contains(name, "-latest") {
+				continue
+			}
+			sumPath := filepath.Join(dir, name)
+			dataPath := strings.TrimSuffix(sumPath, ".sha256")
+			if _, err := os.Stat(dataPath); err != nil {
+				continue
+			}
+			raw, err := os.ReadFile(sumPath)
+			if err != nil {
+				return repaired, fmt.Errorf("read sha256 sidecar %s: %w", sumPath, err)
+			}
+			fields := strings.Fields(string(raw))
+			if len(fields) == 0 {
+				continue
+			}
+			wantLine := fmt.Sprintf("%s  %s\n", strings.ToLower(fields[0]), filepath.Base(dataPath))
+			if string(raw) == wantLine {
+				continue
+			}
+			oldInfo, _ := os.Lstat(sumPath)
+			if err := writeChecksumSidecar(dataPath, strings.ToLower(fields[0])); err != nil {
+				return repaired, fmt.Errorf("rewrite sha256 sidecar %s: %w", sumPath, err)
+			}
+			repaired++
+			if oldInfo != nil {
+				relinkLatestSidecars(dir, oldInfo, sumPath)
+			}
+		}
+	}
+	return repaired, nil
+}
+
+// relinkLatestSidecars preserves hardlink-based *-latest* sidecar pointers
+// after a sidecar inode is atomically replaced.
+func relinkLatestSidecars(dir string, oldInfo os.FileInfo, newSumPath string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".sha256") || !strings.Contains(name, "-latest") {
+			continue
+		}
+		latestPath := filepath.Join(dir, name)
+		latestInfo, err := os.Lstat(latestPath)
+		if err != nil || latestInfo.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if os.SameFile(oldInfo, latestInfo) {
+			_ = replaceHardlink(newSumPath, latestPath)
+		}
+	}
+}
+
+// CleanupStaleTempFiles removes hidden .tmp-* leftovers from GFS tiers that are
+// older than maxAge. Active backups are never touched because they are recent.
+func CleanupStaleTempFiles(backupDir string, maxAge time.Duration, now time.Time) (int, error) {
+	if maxAge < 0 {
+		maxAge = 0
+	}
+	cutoff := now.Add(-maxAge)
+	removed := 0
+	for _, tier := range Tiers {
+		dir := filepath.Join(backupDir, tier)
+		entries, err := os.ReadDir(dir)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return removed, fmt.Errorf("read dir %s: %w", dir, err)
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			if !strings.HasPrefix(name, ".tmp-") {
+				continue
+			}
+			info, err := entry.Info()
+			if err != nil {
+				continue
+			}
+			if info.ModTime().Before(cutoff) {
+				if err := os.Remove(filepath.Join(dir, name)); err == nil {
+					removed++
+				}
+			}
+		}
+	}
+	return removed, nil
 }
 
 func replaceHardlink(src, dst string) error {

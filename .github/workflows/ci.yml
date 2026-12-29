@@ -134,7 +134,24 @@ jobs:
           test -f "${BDIR}/last/appdb-latest.dump.age.sha256"
           test -L "${BDIR}/last/storage-latest.tar.gz.age"
 
+          # Sidecars must verify directly inside every GFS tier and no hidden
+          # .tmp-* artifacts may remain after a successful cycle.
+          for tier in last daily weekly monthly; do
+            (cd "${BDIR}/${tier}" && sha256sum -c appdb-latest.dump.age.sha256)
+          done
+          if find "${BDIR}" -maxdepth 2 -name '.tmp-*' -print -quit | grep -q .; then
+            echo "stale .tmp-* files left behind in ${BDIR}" >&2
+            exit 1
+          fi
+
           RESTORE_OUT="$(docker run --rm \
+            --read-only \
+            --cap-drop ALL \
+            --cap-add SETUID --cap-add SETGID --cap-add CHOWN --cap-add FOWNER \
+            --security-opt no-new-privileges:true \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=256m \
+            --tmpfs /var/lib/postgresql:rw,noexec,nosuid,nodev,size=512m \
+            --tmpfs /var/run/postgresql:rw,noexec,nosuid,nodev,size=16m \
             -v "${BDIR}:/backups:ro" \
             -e BACKUP_AGE_IDENTITY="${AGE_SEC}" \
             -e RESTORE_TEST_QUERY="SELECT count(*) FROM items;" \

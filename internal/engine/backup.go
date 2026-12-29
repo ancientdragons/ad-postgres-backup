@@ -71,6 +71,17 @@ func RunCycle(ctx context.Context, logger *slog.Logger, cfg *config.Config, runn
 	}
 
 	now := time.Now()
+	if removed, err := rotation.CleanupStaleTempFiles(cfg.BackupDir, time.Hour, now); err != nil {
+		logger.Warn("failed to clean stale temporary backup files", "error", err)
+	} else if removed > 0 {
+		logger.Info("cleaned stale temporary backup files", "count", removed)
+	}
+	if repaired, err := rotation.NormalizeChecksumSidecars(cfg.BackupDir); err != nil {
+		logger.Warn("failed to normalize checksum sidecars", "error", err)
+	} else if repaired > 0 {
+		logger.Info("normalized legacy checksum sidecars", "count", repaired)
+	}
+
 	keep := rotation.KeepPolicy{
 		Mins:   cfg.KeepMins,
 		Days:   cfg.KeepDays,

@@ -45,6 +45,20 @@ func TestRotateGFSAndPrunePreservesHardlinks(t *testing.T) {
 		}
 	}
 
+	// Each tier must have its own checksum sidecar naming its own file, so
+	// `sha256sum -c` works directly in last/, daily/, weekly/ and monthly/.
+	for _, p := range []string{finalLast, dailyPath, weeklyPath, monthlyPath} {
+		sidecar := p + ".sha256"
+		raw, err := os.ReadFile(sidecar)
+		if err != nil {
+			t.Fatalf("read %s: %v", sidecar, err)
+		}
+		want := "deadbeef  " + filepath.Base(p) + "\n"
+		if string(raw) != want {
+			t.Fatalf("sidecar %s = %q, want %q", sidecar, string(raw), want)
+		}
+	}
+
 	// Age only the last/ entry beyond KeepMins (e.g. 2 days ago) while keeping daily/ fresh
 	oldTime := now.Add(-48 * time.Hour)
 	if err := os.Chtimes(finalLast, oldTime, oldTime); err != nil {
@@ -83,5 +97,92 @@ func TestRotateGFSAndPrunePreservesHardlinks(t *testing.T) {
 	}
 	if found != dailyPath {
 		t.Fatalf("got latest backup %q, want %q", found, dailyPath)
+	}
+}
+
+func TestNormalizeChecksumSidecarsFixesLegacyTempNames(t *testing.T) {
+	backupDir := t.TempDir()
+	lastDir := filepath.Join(backupDir, "last")
+	dailyDir := filepath.Join(backupDir, "daily")
+	if err := os.MkdirAll(lastDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dailyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lastData := filepath.Join(lastDir, "appdb-20261229-030000.dump.age")
+	dailyData := filepath.Join(dailyDir, "appdb-20261229.dump.age")
+	for _, p := range []string{lastData, dailyData} {
+		if err := os.WriteFile(p, []byte("payload"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Legacy bug: both sidecars were hardlinked with the temp filename inside.
+	legacy := []byte("6c16f257c2446759865e9f867acbe1e060a104746fb1f60f6dacd5c2e6f18fca  .tmp-appdb-20261229-030000.dump.age\n")
+	for _, data := range []string{lastData, dailyData} {
+		if err := os.WriteFile(data+".sha256", legacy, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	repaired, err := NormalizeChecksumSidecars(backupDir)
+	if err != nil {
+		t.Fatalf("NormalizeChecksumSidecars failed: %v", err)
+	}
+	if repaired != 2 {
+		t.Fatalf("repaired = %d, want 2", repaired)
+	}
+	for _, data := range []string{lastData, dailyData} {
+		raw, err := os.ReadFile(data + ".sha256")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "6c16f257c2446759865e9f867acbe1e060a104746fb1f60f6dacd5c2e6f18fca  " + filepath.Base(data) + "\n"
+		if string(raw) != want {
+			t.Fatalf("sidecar %s = %q, want %q", data+".sha256", string(raw), want)
+		}
+	}
+}
+
+func TestCleanupStaleTempFilesRemovesOnlyOldHiddenTemps(t *testing.T) {
+	backupDir := t.TempDir()
+	lastDir := filepath.Join(backupDir, "last")
+	if err := os.MkdirAll(lastDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+
+	oldDump := filepath.Join(lastDir, ".tmp-appdb-20261127-030000.dump")
+	freshDump := filepath.Join(lastDir, ".tmp-appdb-active.dump")
+	oldAgeTmp := filepath.Join(lastDir, ".tmp-appdb-old.dump.age.tmp")
+	realBackup := filepath.Join(lastDir, "appdb-20261229-030000.dump.age")
+	for _, p := range []string{oldDump, freshDump, oldAgeTmp, realBackup} {
+		if err := os.WriteFile(p, []byte("payload"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldTime := now.Add(-2 * time.Hour)
+	for _, p := range []string{oldDump, oldAgeTmp} {
+		if err := os.Chtimes(p, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	removed, err := CleanupStaleTempFiles(backupDir, time.Hour, now)
+	if err != nil {
+		t.Fatalf("CleanupStaleTempFiles failed: %v", err)
+	}
+	if removed != 2 {
+		t.Fatalf("removed = %d, want 2", removed)
+	}
+	for _, p := range []string{oldDump, oldAgeTmp} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("expected stale temp %s to be removed, stat err=%v", p, err)
+		}
+	}
+	for _, p := range []string{freshDump, realBackup} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("expected %s to remain: %v", p, err)
+		}
 	}
 }

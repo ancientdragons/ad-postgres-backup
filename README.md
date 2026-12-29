@@ -23,7 +23,7 @@ Match the tag to your PostgreSQL major version (`postgres:19-alpine` -> `ad-post
 | **GFS hardlink rotation** (`last`/`daily`/`weekly`/`monthly`) | Yes | **Yes** (100% compatible folder structure & `*_FILE` vars) |
 | **Atomic write + integrity verification** | Writes straight to target | **Writes `.tmp`, checks `gzip` stream or `pg_restore --list` before promoting** |
 | **Encryption at rest & offsite** | None | **Streaming [`age`](https://age-encryption.org/) (X25519 asymmetric or scrypt)** |
-| **Checksums** | None | **Automatic `.sha256` sidecars** |
+| **Checksums** | None | **Automatic `.sha256` sidecars per GFS tier (verifiable via `sha256sum -c`; legacy temp-name sidecars auto-normalized, stale `.tmp-*` cleaned)** |
 | **Offsite S3 sync & retention** | None | **Built-in AWS SDK v2 S3 sync (S3/MinIO/R2/Garage) with fail-closed encryption** |
 | **Uploads / attachments backup** | DB only | **Optional `STORAGE_DIR` streaming `.tar.gz` archive + encryption** |
 | **Automated restore verification** | None | **Built-in `restore-test` subcommand (ephemeral `initdb` + restore + SQL check)** |
