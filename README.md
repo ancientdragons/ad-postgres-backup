@@ -6,10 +6,12 @@ A single-binary Go + Alpine replacement for `prodrigestivill/postgres-backup-loc
 
 Published automatically for `linux/amd64` and `linux/arm64`:
 
-* `ghcr.io/ancientdragons/ad-postgres-backup:19-alpine` (also tagged `:latest`, `:alpine`)
-* `ghcr.io/ancientdragons/ad-postgres-backup:18-alpine`
-* `ghcr.io/ancientdragons/ad-postgres-backup:17-alpine`
-* `ghcr.io/ancientdragons/ad-postgres-backup:16-alpine`
+* `ghcr.io/phantomwar/ad-postgres-backup:19-alpine` (also tagged `:latest`, `:alpine`)
+* `ghcr.io/phantomwar/ad-postgres-backup:18-alpine`
+* `ghcr.io/phantomwar/ad-postgres-backup:17-alpine`
+* `ghcr.io/phantomwar/ad-postgres-backup:16-alpine`
+
+> CI publishes to `ghcr.io/ancientdragons/ad-postgres-backup`; the public registry consumed by production is the `ghcr.io/phantomwar/ad-postgres-backup` mirror.
 
 Match the tag to your PostgreSQL major version (`postgres:19-alpine` -> `ad-postgres-backup:19-alpine`).
 
@@ -52,7 +54,7 @@ services:
       retries: 5
 
   db-backup:
-    image: ghcr.io/ancientdragons/ad-postgres-backup:19-alpine
+    image: ghcr.io/phantomwar/ad-postgres-backup:19-alpine
     restart: unless-stopped
     depends_on:
       postgres:
@@ -86,7 +88,7 @@ docker exec db-backup /backup.sh
 1. Generate an `age` keypair once on a trusted machine:
 
 ```sh
-docker run --rm ghcr.io/ancientdragons/ad-postgres-backup:19-alpine keygen
+docker run --rm ghcr.io/phantomwar/ad-postgres-backup:19-alpine keygen
 ```
 
 Keep `BACKUP_AGE_IDENTITY=AGE-SECRET-KEY-1...` **off the server** inside your password manager / secrets vault. Only place the public recipient `BACKUP_AGE_RECIPIENTS=age1...` on the server! Even if the server disk or S3 bucket is read, historical backups cannot be decrypted from the public key.
@@ -95,7 +97,7 @@ Keep `BACKUP_AGE_IDENTITY=AGE-SECRET-KEY-1...` **off the server** inside your pa
 
 ```yaml
   db-backup:
-    image: ghcr.io/ancientdragons/ad-postgres-backup:19-alpine
+    image: ghcr.io/phantomwar/ad-postgres-backup:19-alpine
     restart: unless-stopped
     depends_on:
       postgres:
@@ -133,7 +135,7 @@ docker compose run --rm -e BACKUP_AGE_IDENTITY="AGE-SECRET-KEY-1..." db-backup r
 
 ```sh
 docker run --rm -v "$PWD:/work" -e BACKUP_AGE_IDENTITY="AGE-SECRET-KEY-1..." \
-  ghcr.io/ancientdragons/ad-postgres-backup:19-alpine decrypt /work/appdb.dump.age /work/appdb.dump
+  ghcr.io/phantomwar/ad-postgres-backup:19-alpine decrypt /work/appdb.dump.age /work/appdb.dump
 ```
 
 ---
